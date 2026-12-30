@@ -61,12 +61,18 @@ def remember(t):
 
 with st.sidebar:
     st.title("◩　X Buddy")
-    st.caption("个人研究空间　/　A 股 · v2.1")
+    st.caption("个人研究空间　/　A 股 · v2.2")
     cfg_model = provider()
     st.subheader("模型授权")
     if cfg_model.key:
         st.caption(
-            ("DeepSeek" if cfg_model.deepseek else "OpenAI 兼容接口")
+            (
+                "DeepSeek Flash"
+                if cfg_model.deepseek and cfg_model.model == "deepseek-flash"
+                else "DeepSeek"
+                if cfg_model.deepseek
+                else "OpenAI 兼容接口"
+            )
             + " · "
             + cfg_model.status
         )

@@ -61,7 +61,16 @@ def provider():
             )
             if deep:
                 url = url or "https://api.deepseek.com"
-                model = model or "deepseek-chat"
+                if not model or (
+                    model.lower() == "deepseek-chat"
+                    and url.rstrip("/")
+                    in (
+                        "https://api.deepseek.com",
+                        "https://api.deepseek.com/v1",
+                        "https://api.deepseek.com/chat/completions",
+                    )
+                ):
+                    model = "deepseek-flash"
             else:
                 url = url or "https://api.openai.com/v1"
                 model = model or "gpt-4o-mini"

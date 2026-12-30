@@ -3,10 +3,7 @@
 import json, os, tempfile
 from unittest.mock import patch
 
-try:
-    import httpx2 as httpx
-except ImportError:
-    import httpx
+import httpx
 from research import agent
 
 
@@ -14,49 +11,26 @@ def test_budget():
     requests = []
 
     def respond(self, request, **kwargs):
-        assert request.url.host == "mock.invalid"
+        assert str(request.url) == "https://api.deepseek.com/chat/completions"
         data = json.loads(request.content)
         requests.append(data)
-        assert data["model"] == "deepseek-chat"
-        assert data["max_tokens"] == 100 and "max_completion_tokens" not in data
-        if len(requests) == 2:
-            return httpx.Response(
-                503, json={"error": {"message": "offline"}}, request=request
-            )
-        tool = {
-            "id": "call_test",
-            "type": "function",
-            "function": {
-                "name": "Decision",
-                "arguments": json.dumps({"action": "五粮液/走势"}),
-            },
+        assert data["model"] == "deepseek-flash" and data["thinking"] == {
+            "type": "disabled"
         }
+        assert (
+            data["max_tokens"] == 32
+            and request.headers["authorization"] == "Bearer mock"
+        )
+        if len(requests) == 2:
+            return httpx.Response(503, request=request)
         return httpx.Response(
-            200,
-            request=request,
-            json={
-                "id": "chatcmpl-test",
-                "created": 1,
-                "model": "deepseek-chat",
-                "object": "chat.completion",
-                "choices": [
-                    {
-                        "index": 0,
-                        "finish_reason": "tool_calls",
-                        "message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [tool],
-                        },
-                    }
-                ],
-            },
+            200, request=request, json={"choices": [{"message": {"content": "2"}}]}
         )
 
     env = dict(
         OPENAI_API_KEY="mock",
         OPENAI_MODEL="deepseek-chat",
-        OPENAI_BASE_URL="https://mock.invalid/v1",
+        OPENAI_BASE_URL="https://api.deepseek.com",
         MODEL_DAILY_LIMIT="2",
     )
     ctx = dict(
@@ -79,7 +53,12 @@ def test_budget():
         try:
             os.chdir(tmp)
             for i, expected in enumerate(
-                ["模型选择 · 五粮液/走势", "模型失败", "模型额度", "规则选择"]
+                [
+                    "模型选择 · 五粮液/走势",
+                    "模型失败（模型服务暂不可用）",
+                    "模型额度",
+                    "规则选择",
+                ]
             ):
                 ctx["ai"] = i != 3
                 s = graph.invoke(

@@ -17,3 +17,5 @@ Python 3.12 下运行 `python test_app.py`，成功输出 PASS。测试会写入
 运行 `python test_budget.py` 在模拟 HTTP 传输下测试 DeepSeek 请求体、返回动作、503 不重试、实例限额和关闭模型。使用虚构密钥，未验证真实账户授权。
 
 运行 `python test_config.py` 验证缺少密钥、DeepSeek 根级、分组和旧三项 Secrets 下的授权框状态、审批前撤销及计划内不含假密钥。
+
+v2.2 在 Python 3.12.14、3.14.10 分别运行 test_app.py、test_config.py、test_budget.py，六次运行均通过。线上日志报告 Python 3.14.11，本地验证使用同系列版本。真实模型认证和最新线上部署尚未验证。

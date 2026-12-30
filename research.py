@@ -1,5 +1,6 @@
 """Bounded Deep Agents research loop with durable evidence and human review."""
 
+import logging
 import json, math, os, re, sqlite3, time, uuid
 from datetime import datetime, timezone
 import httpx
@@ -300,18 +301,51 @@ def choose(ctx, rows, allowed):
 
     schema = create_model("Decision", action=(Literal[tuple(allowed)], ...))
 
-    class DeepSeekClient(ChatOpenAI):
-        def _get_request_payload(self, *args, **kwargs):
-            payload = super()._get_request_payload(*args, **kwargs)
-            if "max_completion_tokens" in payload:
-                payload["max_tokens"] = payload.pop("max_completion_tokens")
-            return payload
-
     settings = provider()
     if not settings.key:
         raise ValueError("missing credentials")
-    client = DeepSeekClient if settings.deepseek else ChatOpenAI
-    model = client(
+    if settings.deepseek:
+        endpoint = settings.url.rstrip("/")
+        if not endpoint.endswith("/chat/completions"):
+            endpoint += "/chat/completions"
+        body = {
+            "model": settings.model,
+            "max_tokens": 32,
+            "stream": False,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "你是只读研究员。按研究目标和历史证据，选择最值得优先查询的候选动作。只返回从1开始的整数编号，不要解释。",
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            "目标": ctx["goal"],
+                            "记忆": ctx["memory"],
+                            "证据": compact(rows),
+                            "候选": dict(enumerate(allowed, 1)),
+                        },
+                        ensure_ascii=False,
+                    ),
+                },
+            ],
+        }
+        if settings.model.startswith(("deepseek-flash", "deepseek-v4")):
+            body["thinking"] = {"type": "disabled"}
+        reserve_request()
+        response = httpx.post(
+            endpoint,
+            headers={"Authorization": "Bearer " + settings.key},
+            json=body,
+            timeout=12,
+        )
+        response.raise_for_status()
+        answer = response.json()["choices"][0]["message"]["content"].strip()
+        if answer not in {str(i) for i in range(1, len(allowed) + 1)}:
+            raise ValueError("invalid decision")
+        return allowed[int(answer) - 1]
+    model = ChatOpenAI(
         model=settings.model,
         api_key=settings.key,
         base_url=settings.url,
@@ -427,7 +461,14 @@ class ResearchModel(BaseChatModel):
                 except LimitReached:
                     note = "模型额度已用完，规则接管"
                 except Exception as exc:
-                    code = getattr(exc, "status_code", None)
+                    code = getattr(exc, "status_code", None) or getattr(
+                        getattr(exc, "response", None), "status_code", None
+                    )
+                    logging.warning(
+                        "Model request failed: type=%s status=%s",
+                        type(exc).__name__,
+                        code,
+                    )
                     why = {
                         400: "请求参数不兼容",
                         401: "密钥认证失败",
@@ -435,6 +476,8 @@ class ResearchModel(BaseChatModel):
                         403: "访问被拒绝",
                         404: "模型或地址不可用",
                         429: "请求限流",
+                        503: "模型服务暂不可用",
+                        422: "模型参数不被支持",
                     }.get(code)
                     if not why:
                         why = (
