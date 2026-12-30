@@ -90,7 +90,8 @@ with st.sidebar:
         "允许发送目标及证据摘要至模型（计费）"
     )
     st.caption(
-        "最多 7 次取数 · " + ("模型决策上限 3 次" if ai else "规则决策 · 模型费用 ¥0")
+        "最多 7 次取数 · "
+        + ("每轮最多 1 次模型请求 · 失败不重试" if ai else "规则决策 · 模型费用 ¥0")
     )
     if not os.getenv("OPENAI_API_KEY"):
         st.caption("未配置模型密钥。Deep Agents 使用本地规则选择工具。")
@@ -268,10 +269,16 @@ elif snap.next or not messages:
 if bad:
     st.warning("已排除 " + str(len(bad)) + " 项不可用证据，详见证据链。")
     if st.button("重新审批并重试"):
-        ss.draft = {**prev, "parent": t, "scenario": "正常"}
+        ss.draft = {**prev, "parent": t, "scenario": "正常", "ai": ai}
         st.rerun()
 if any(isinstance(m, AIMessage) and m.content.startswith("模型失败") for m in messages):
     st.warning("模型调用异常，已切换至规则决策。")
+if any(isinstance(m, AIMessage) and m.content.startswith("模型额度") for m in messages):
+    st.info("本实例今日请求数已达上限，本轮使用规则执行。")
+elif any(
+    isinstance(m, AIMessage) and m.content.startswith("模型选择") for m in messages
+):
+    st.success("模型已返回有效工具选择 · 本轮 1 次请求")
 a, b, c, d = st.tabs(["研究简报", "执行轨迹", "证据链", "上下文与记忆"])
 with a:
     series = {

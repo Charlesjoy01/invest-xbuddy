@@ -265,6 +265,32 @@ def brief(rows):
     )
 
 
+class LimitReached(Exception):
+    pass
+
+
+def reserve_request():
+    """Reserve before network I/O. All sessions on this instance share the cap."""
+    cap = int(os.getenv("MODEL_DAILY_LIMIT", "20"))
+    db = sqlite3.connect("quota.sqlite")
+    try:
+        with db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS usage(day TEXT PRIMARY KEY, calls INTEGER NOT NULL)"
+            )
+            db.execute("INSERT OR IGNORE INTO usage VALUES(date('now'),0)")
+            if (
+                db.execute(
+                    "UPDATE usage SET calls=calls+1 WHERE day=date('now') AND calls<?",
+                    (cap,),
+                ).rowcount
+                != 1
+            ):
+                raise LimitReached()
+    finally:
+        db.close()
+
+
 def choose(ctx, rows, allowed):
     """A model may select the next permitted research action, never arbitrary code."""
     from langchain_openai import ChatOpenAI
@@ -272,12 +298,26 @@ def choose(ctx, rows, allowed):
     from pydantic import create_model
 
     schema = create_model("Decision", action=(Literal[tuple(allowed)], ...))
-    model = ChatOpenAI(
+
+    class DeepSeekClient(ChatOpenAI):
+        def _get_request_payload(self, *args, **kwargs):
+            payload = super()._get_request_payload(*args, **kwargs)
+            if "max_completion_tokens" in payload:
+                payload["max_tokens"] = payload.pop("max_completion_tokens")
+            return payload
+
+    client = (
+        DeepSeekClient
+        if os.getenv("OPENAI_MODEL", "").lower().startswith("deepseek")
+        else ChatOpenAI
+    )
+    model = client(
         model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
         timeout=6,
         max_retries=0,
         max_tokens=100,
     )
+    reserve_request()
     out = model.with_structured_output(schema, method="function_calling").invoke(
         [
             (
@@ -377,11 +417,13 @@ class ResearchModel(BaseChatModel):
                     for m in messages[start:]
                     if isinstance(m, AIMessage)
                 )
-                < 3
+                < 1
             ):
                 try:
                     action = choose(ctx, rows, list(options))
                     note = "模型选择"
+                except LimitReached:
+                    note = "模型额度已用完，规则接管"
                 except Exception:
                     note = "模型失败，规则接管"
             n, k = options[action]
