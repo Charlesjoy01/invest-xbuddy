@@ -1,216 +1,338 @@
+import json, os, re, time, uuid
 import streamlit as st
-import time, os
-from engine import *
+import pandas as pd
+from langgraph.types import Command
+from research import (
+    agent,
+    compact,
+    intent,
+    evidence,
+    stocks,
+    AIMessage,
+    HumanMessage,
+    TOOLS,
+    risk,
+)
 
-st.set_page_config(page_title="投资 X Buddy", layout="wide")
+st.set_page_config(page_title="投资 X Buddy · 研究工作台", layout="wide")
 st.markdown(
-    '<style>.block-container{padding-top:3rem;max-width:1200px} h1{letter-spacing:-1px} [data-testid="stMetric"]{background:#eff7f5;padding:16px;border-radius:12px}</style>',
+    '<style>.block-container{max-width:1200px;padding-top:3rem} [data-testid="stMetric"]{background:#eef7f5;padding:14px;border-radius:12px} h1{letter-spacing:-1px}</style>',
     unsafe_allow_html=True,
 )
 ss = st.session_state
-if "graph" not in ss:
-    ss.graph = build("research.sqlite")
-    ss.history = {}
-    ss.current = None
-    ss.pending = None
-g = ss.graph
+if "desk2" not in ss:
+    ss.desk2 = agent("workbench.sqlite")
+    ss.threads = {}
+    ss.active = None
+    ss.draft = None
+g = ss.desk2
+
+
+def cfg(t):
+    return dict(configurable={"thread_id": t}, recursion_limit=110)
+
+
+def context(state):
+    return json.loads(
+        next(m.content for m in state["messages"] if isinstance(m, HumanMessage))
+    )
+
+
+def switch(t):
+    ss.active = t
+    ss.draft = None
+    ss.pop("question", None)
+    st.rerun()
+
+
+def remember(t):
+    snap = g.get_state(cfg(t))
+    if not snap.values:
+        return False
+    meta = context(snap.values)
+    ss.threads[t] = meta
+    return True
+
+
 with st.sidebar:
-    st.title("◩  X Buddy")
-    st.caption("个人投研工作台  /  A 股")
+    st.title("◩　X Buddy")
+    st.caption("个人研究空间　/　A 股")
     if st.button("＋ 新建研究", width="stretch"):
-        ss.current = ss.pending = None
-        ss.pop("goal", None)
-        st.rerun()
-    st.divider()
+        switch(None)
     st.subheader("研究线程")
-    for t in reversed(ss.history):
-        if st.button(ss.history[t]["title"], key=t, width="stretch"):
-            ss.current = t
-            ss.pending = None
-            st.rerun()
-    if st.button("恢复上次研究", disabled=not ss.history):
-        ss.current = next(reversed(ss.history))
-        ss.pending = None
-        st.rerun()
-    st.divider()
-    scenario = st.selectbox("估值接口模拟", ["正常", "缺失", "超时", "过期", "冲突"])
-    pause = st.checkbox("首个取数后暂停，演示断点恢复")
+    for key in reversed(ss.threads):
+        item = ss.threads[key]
+        if st.button(
+            " × ".join(item["names"]) + " · " + key[:4], key=key, width="stretch"
+        ):
+            switch(key)
+    if st.button("恢复上次研究", disabled=not ss.threads):
+        switch(next(reversed(ss.threads)))
     with st.expander("跨会话恢复"):
-        token = st.text_input("输入私人恢复码", type="password")
+        code = st.text_input("私人恢复码", type="password")
         if st.button("读取检查点"):
-            saved = (
-                g.get_state(config(token)).values
-                if re.fullmatch("[a-f0-9]{32}", token)
-                else {}
-            )
-            if saved:
-                jobs, mode = json.loads(saved["messages"][0].content)
-                names = list(dict.fromkeys(n for n, k in jobs))
-                ss.history[token] = dict(
-                    title=" × ".join(names) + " · " + token[:4],
-                    names=names,
-                    jobs=jobs,
-                    mode=mode,
-                    parent=None,
-                    ms=0,
-                )
-                ss.current = token
-                ss.pending = None
-                st.rerun()
-            else:
-                st.error("恢复码无效或实例已清空")
-    use_ai = bool(os.getenv("OPENAI_API_KEY")) and st.checkbox(
-        "允许将研究目标发送至模型规划（单次计费）"
+            if re.fullmatch("[a-f0-9]{32}", code) and remember(code):
+                parent = ss.threads[code].get("parent")
+                if parent and parent not in ss.threads:
+                    remember(parent)
+                switch(code)
+            st.error("恢复码无效，或实例已清空。")
+    st.divider()
+    live = st.radio("新任务数据源", ["模拟样本", "腾讯证券 · 历史日线"])[0] == "腾"
+    threshold = st.slider("回撤复核阈值（%）", 1, 20, 2)
+    scenario = (
+        "正常"
+        if live
+        else st.selectbox("估值接口模拟", ["正常", "缺失", "超时", "过期", "冲突"])
+    )
+    pause = st.checkbox("首项完成后暂停")
+    ai = bool(os.getenv("OPENAI_API_KEY")) and st.checkbox(
+        "允许发送目标及证据摘要至模型（计费）"
     )
     st.caption(
-        "只读 · 每轮最多 6 次取数"
-        + (" · 模型规划" if use_ai else " · 本地规则规划 · ¥0")
+        "最多 7 次取数 · " + ("模型决策上限 3 次" if ai else "规则决策 · 模型费用 ¥0")
     )
-st.caption("RESEARCH   /   01     ·     2025 H1     ·     合成数据")
+    if not os.getenv("OPENAI_API_KEY"):
+        st.caption("未配置模型密钥。Deep Agents 使用本地规则选择工具。")
+t = ss.active
+prev = ss.threads.get(t)
+prior = g.get_state(cfg(t)) if t else None
+st.caption("X BUDDY　 /　 RESEARCH DESK　 /　 2025 H1")
 st.title("投资研究工作台")
-st.caption("贵州茅台 600519　 /　五粮液 000858　 /　宁德时代 300750　 /　比亚迪 002594")
-q = st.text_input(
-    "研究目标", "对比贵州茅台和五粮液的走势、估值和营收增长", key="goal", max_chars=180
+st.caption(
+    "支持贵州茅台、五粮液、比亚迪、宁德时代及对应代码。当前窗口为 2025 年上半年。"
 )
-last = ss.history.get(ss.current, {})
+if not t:
+    examples = [
+        "对比贵州茅台和五粮液的走势与最大回撤",
+        "宁德时代和比亚迪谁跑赢沪深300？",
+        "比较茅台与五粮液的估值和营收增长",
+    ]
+    for col, example in zip(st.columns(3), examples):
+        if col.button(
+            example, width="stretch", disabled=live and example == examples[2]
+        ):
+            ss.question = example
+q = st.text_input(
+    "追问当前研究" if t else "研究目标",
+    value="" if t else "对比贵州茅台和五粮液的走势与最大回撤",
+    key="question",
+    max_chars=200,
+    placeholder="继续看上轮回撤更大那家的估值和营收增长",
+)
 if st.button("生成研究计划", type="primary"):
-    ss.pending = None
+    ss.draft = None
     try:
-        jobs = plan(q, last.get("names"))
-        if use_ai:
-            try:
-                jobs = refine(q, jobs)
-            except Exception:
-                st.warning("模型不可用或计划越界，已降级至规则规划。")
-        ss.pending = (jobs, scenario)
-    except ValueError as e:
-        st.error(str(e))
-if ss.pending:
-    jobs, mode = ss.pending
+        names, kinds = intent(q, prev, live)
+        memory = []
+        if prev and prev["live"] == live and set(names) == set(prev["names"]):
+            memory = (prev["memory"] + [compact(evidence(prior.values["messages"]))])[
+                -3:
+            ]
+        basis = ""
+        if "回撤更大" in q and ("那家" in q or "上轮" in q or "那只" in q):
+            if not memory:
+                raise ValueError("请先对两个标的研究走势，保持相同数据源后追问。")
+            ranked = sorted(
+                (v[1], n, i)
+                for i, (n, k, status, v) in enumerate(memory[-1], 1)
+                if k == "走势" and status == "正常" and n in names
+            )
+            if len(ranked) != 2 or ranked[0][0] == ranked[1][0]:
+                raise ValueError("上轮缺少可区分的双标的回撤。")
+            names = [ranked[0][1]]
+            basis = f"上轮 {t[:4]} 的 E{ranked[0][2]} 与 E{ranked[1][2]} 显示，{names[0]} 最大回撤 {ranked[0][0]}%，另一标的 {ranked[1][0]}%，故仅研究前者。"
+        ss.draft = dict(
+            basis=basis,
+            goal=q,
+            names=names,
+            jobs=[[n, k] for k in kinds for n in names],
+            scenario=scenario,
+            limit=threshold,
+            ai=ai,
+            live=live,
+            memory=memory,
+            parent=t,
+            compare=bool(re.search("沪深|跑赢|基准|000300", q)),
+        )
+    except ValueError as exc:
+        st.error(str(exc))
+if ss.draft:
+    draft = ss.draft
     with st.container(border=True):
-        st.subheader("待审批 · " + str(len(jobs)) + " 次只读查询")
-        st.write(" → ".join("/".join(j) for j in jobs))
-        st.caption("估值接口：" + mode + " · 仅使用模拟数据，生成本地 Markdown")
+        st.subheader("审批研究计划")
+        st.text(draft["goal"])
+        if draft["basis"]:
+            st.success(draft["basis"])
+        st.caption(
+            (
+                "腾讯证券 · 将向外部接口发送证券代码"
+                if draft["live"]
+                else "合成数据 · 估值接口" + draft["scenario"]
+            )
+            + " · "
+            + ("模型辅助" if draft["ai"] else "规则决策")
+        )
+        for i, (name, k) in enumerate(draft["jobs"], 1):
+            st.write(f"{i}. {name}　{k}　·　`{TOOLS[k]}`")
+        st.info(
+            f"先核对数据口径。涉及基准或回撤达到 {draft['limit']}% 时暂停，另行申请沪深 300 查询。"
+        )
         a, b = st.columns(2)
         if b.button("取消计划"):
-            ss.pending = None
+            ss.draft = None
             st.rerun()
         if a.button("批准并执行", type="primary"):
-            t = uuid.uuid4().hex
-            names = list(dict.fromkeys(n for n, k in jobs))
-            ss.history[t] = dict(
-                title=" × ".join(names) + " · " + t[:4],
-                names=names,
-                jobs=jobs,
-                mode=mode,
-                parent=ss.current,
-            )
-            ss.current = t
-            ss.pending = None
-            ss.run = True
-            st.rerun()
+            tid = uuid.uuid4().hex
+            ss.threads[tid] = draft
+            ss.execute = "start"
+            switch(tid)
     st.stop()
-if not ss.current:
-    st.subheader("样本速览")
-    import pandas as pd
-
-    st.line_chart(
-        pd.DataFrame(
-            {n: x[1] for n, x in stocks.items()}, index=[f"{i}月" for i in range(1, 7)]
-        ),
-        color=["#008775", "#355db2", "#d69a36", "#974cac"],
-        height=275,
-    )
-    st.caption(
-        "X Buddy 合成样本 v1 · 2025 年上半年月末收盘指数，1 月末 = 100 · 非实时行情"
-    )
+if not t:
+    st.subheader("研究能力")
+    st.write("**走势与风险**　按收盘序列计算区间变化、峰值与最大回撤日期。")
+    st.write("**估值与增长**　核对市盈率与营收增速排序，标出缺失和冲突。")
+    st.write("**基准复核**　经授权后查询沪深 300，核对日期再比较差值。")
+    st.caption("模拟样本仅用于演示。真实日线需在侧栏切换，仅支持走势和基准。")
     st.stop()
-c = config(ss.current)
-st.subheader(last["title"])
-with st.expander("私人恢复码 · 请勿分享"):
-    st.code(ss.current)
-if ss.pop("run", False):
+st.divider()
+st.subheader(" × ".join(prev["names"]) + "　·　" + t[:4])
+st.text(prev["goal"])
+st.caption(
+    ("真实历史行情 · 腾讯证券" if prev["live"] else "合成样本 v1 · 非真实行情")
+    + "　/　"
+    + ("模型辅助" if prev["ai"] else "规则执行")
+)
+with st.expander("私人恢复码 · 持码者可读取本次研究，请勿分享"):
+    st.code(t)
+action = ss.pop("execute", None)
+if action:
     start = time.monotonic()
-    bar = st.progress(0)
+    bar = st.progress(0, text="读取检查点")
+    trace = st.empty()
+    payload = (
+        {"messages": [("user", json.dumps(prev, ensure_ascii=False))]}
+        if action == "start"
+        else Command(resume=action == "yes")
+        if action in ["yes", "no"]
+        else None
+    )
     try:
-        payload = (
-            None
-            if g.get_state(c).next
-            else {"messages": [("user", json.dumps([last["jobs"], last["mode"]]))]}
-        )
-        for state in g.stream(payload, c, stream_mode="values"):
+        for state in g.stream(payload, cfg(t), stream_mode="values"):
             todos = state.get("todos", [])
+            rows = evidence(state["messages"])
             if todos:
                 bar.progress(
-                    sum(x["status"] == "completed" for x in todos) / len(todos),
-                    text=next(
-                        (x["content"] for x in todos if x["status"] == "in_progress"),
-                        "整理证据",
-                    ),
+                    min(1.0, len(rows) / len(todos)),
+                    text="正在核对证据 · " + str(len(rows)) + " 项已返回",
                 )
-            if (
-                pause
-                and payload
-                and isinstance(state["messages"][-1], ToolMessage)
-                and state["messages"][-1].name == "snapshot"
-            ):
+                trace.caption("　→　".join(x["content"] for x in todos))
+            if (pause and action == "start" and rows) or time.monotonic() - start > 25:
                 break
-            if time.monotonic() - start > 15:
-                break
-    except Exception:
-        logging.exception("run failed")
-        st.warning("执行中断，已保留检查点。")
-    last["ms"] = round((time.monotonic() - start) * 1000)
-snap = g.get_state(c)
+    except Exception as exc:
+        st.error("执行中断 · " + type(exc).__name__ + "，可从检查点重试。")
+    ss["ms" + t] = ss.get("ms" + t, 0) + round((time.monotonic() - start) * 1000)
+    bar.empty()
+    trace.empty()
+snap = g.get_state(cfg(t))
 state = snap.values
-if snap.next or "/brief.md" not in state.get("files", {}):
-    st.info("任务已暂停，已保留检查点。")
-    if st.button("继续检查点"):
-        ss.run = True
-        st.rerun()
-    st.stop()
-rows = [
-    json.loads(m.content)
-    for m in state["messages"]
-    if isinstance(m, ToolMessage) and m.name == "snapshot"
-]
-md = state["files"]["/brief.md"]["content"]
-bad = sum(r["status"] != "正常" for r in rows)
+messages = state.get("messages", [])
+rows = evidence(messages)
+bad = [r for r in rows if r["status"] != "正常"]
 for col, k, v in zip(
     st.columns(3),
-    ["已执行任务", "可用证据", "执行用时"],
-    [len(rows), f"{len(rows) - bad} / {len(rows)}", str(last["ms"]) + " ms"],
+    ["已处理任务", "可用证据", "本会话用时"],
+    [
+        len(rows),
+        f"{len(rows) - len(bad)} / {len(rows)}",
+        str(ss.get("ms" + t, "—")) + " ms",
+    ],
 ):
     col.metric(k, v)
-if bad:
-    st.warning("异常字段已排除，报告不完整。")
-    if st.button("恢复正常接口并重新规划"):
-        ss.pending = (last["jobs"], "正常")
+if snap.interrupts:
+    request = snap.interrupts[0].value
+    st.warning(request["reason"] + "。" + request["request"])
+    a, b = st.columns(2)
+    for col, label, key in [
+        (a, "批准追加查询", "yes"),
+        (b, "拒绝并生成已有结论", "no"),
+    ]:
+        if col.button(label):
+            ss.execute = key
+            st.rerun()
+elif snap.next or not messages:
+    st.info("任务暂停，已保留检查点。")
+    if st.button("继续检查点"):
+        ss.execute = "resume" if messages else "start"
         st.rerun()
-a, b, d = st.tabs(["研究简报", "证据链", "任务与记忆"])
+if bad:
+    st.warning("已排除 " + str(len(bad)) + " 项不可用证据，详见证据链。")
+    if st.button("重新审批并重试"):
+        ss.draft = {**prev, "parent": t, "scenario": "正常"}
+        st.rerun()
+if any(isinstance(m, AIMessage) and m.content.startswith("模型失败") for m in messages):
+    st.warning("模型调用异常，已切换至规则决策。")
+a, b, c, d = st.tabs(["研究简报", "执行轨迹", "证据链", "上下文与记忆"])
 with a:
-    series = {r["name"]: r["value"] for r in rows if r["kind"] == "走势"}
-    if series:
-        import pandas as pd
-
-        st.line_chart(
-            pd.DataFrame(series, index=[f"{i}月" for i in range(1, 7)]), height=230
+    series = {
+        r["name"]: pd.Series(
+            [x / r["value"][0] * 100 for x in r["value"]],
+            index=pd.to_datetime(r["dates"]),
         )
-        st.caption("2025 年月末指数 · 1 月末 = 100")
-    st.markdown(md)
-    st.download_button("下载 Markdown", md, "brief.md")
+        for r in rows
+        if r["kind"] == "走势" and r["status"] == "正常"
+    }
+    if series:
+        st.line_chart(pd.DataFrame(series), height=245)
+        st.caption(
+            "首个观测点归一为 100 · "
+            + ("交易日收盘" if prev["live"] else "模拟月末收盘")
+        )
+    md = state.get("files", {}).get("/brief.md", {}).get("content")
+    if md:
+        st.markdown(md)
+        st.download_button("下载 Markdown", md, "brief.md")
+    else:
+        st.info("审批或执行尚未完成，当前仅展示已返回的证据。")
 with b:
+    st.subheader("write_todos · 任务状态")
+    for job in state.get("todos", []):
+        st.write(
+            {"completed": "✓", "pending": "○", "in_progress": "◉"}[job["status"]]
+            + "　"
+            + job["content"]
+        )
+    st.caption("Deep Agents 工具调用 · SQLite 检查点")
+    for m in messages:
+        if isinstance(m, AIMessage):
+            for call in m.tool_calls:
+                st.text(
+                    (m.content or "") + "　→　" + call["name"] + "　" + call["id"][:6]
+                )
+    st.caption("任务完成表示已处理请求，字段是否可用以证据状态为准。")
+with c:
     for i, r in enumerate(rows, 1):
         with st.expander(f"E{i}　{r['name']} · {r['kind']}　{r['status']}"):
             st.json(r)
     st.download_button(
-        "下载证据", json.dumps(rows, ensure_ascii=False, indent=2), "evidence.json"
+        "下载证据 JSON", json.dumps(rows, ensure_ascii=False, indent=2), "evidence.json"
     )
 with d:
-    st.write(state["todos"])
-    st.caption("检查点 " + ss.current[:4] + " · 上轮 " + str(last["parent"])[:4])
-    st.write(
-        "下轮仅继承标的："
-        + "、".join(last["names"])
-        + "。输入「继续看估值」创建追问分支。"
+    summary = compact(rows)
+    st.caption(
+        "保留最近三轮同标的、同数据源摘要。走势依次记录区间变化与最大回撤（%）。"
     )
+    st.write(
+        "本轮证据压缩前后字符数",
+        len(json.dumps(rows, ensure_ascii=False)),
+        len(json.dumps(summary, ensure_ascii=False)),
+    )
+    st.json(summary)
+    if prev["memory"]:
+        st.write("继承的历史摘要")
+        st.json(prev["memory"])
+    if prev["parent"] and st.button("返回上轮研究"):
+        if prev["parent"] in ss.threads or remember(prev["parent"]):
+            switch(prev["parent"])
+        else:
+            st.warning("上轮检查点不可用。")
