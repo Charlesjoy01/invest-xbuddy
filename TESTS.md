@@ -15,3 +15,5 @@ Python 3.12 下运行 `python test_app.py`，成功输出 PASS。测试会写入
 未验证付费模型输出、平台重建后的数据存续、并发负载或框架默认超长输入阈值。真实行情抽查与离线回归测试分开进行。
 
 运行 `python test_budget.py` 在模拟 HTTP 传输下测试 DeepSeek 请求体、返回动作、503 不重试、实例限额和关闭模型。使用虚构密钥，未验证真实账户授权。
+
+运行 `python test_config.py` 验证缺少密钥、DeepSeek 根级、分组和旧三项 Secrets 下的授权框状态、审批前撤销及计划内不含假密钥。

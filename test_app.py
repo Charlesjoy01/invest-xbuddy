@@ -60,7 +60,7 @@ def test():
 
     a = app()
     click(a, "生成研究计划", "取消计划")
-    a.checkbox[0].check().run()
+    next(x for x in a.checkbox if x.label == "首项完成后暂停").check().run()
     click(a, "生成研究计划", "批准并执行", "继续检查点")
     token = a.session_state["active"]
     b = app()

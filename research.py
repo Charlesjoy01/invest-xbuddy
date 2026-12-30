@@ -11,6 +11,7 @@ from langchain_core.outputs import ChatResult, ChatGeneration
 from deepagents import create_deep_agent
 from langgraph.checkpoint.sqlite import SqliteSaver
 from engine import stocks, snapshot
+from model_config import provider
 
 BENCH = "沪深300"
 NAMES = {**stocks, BENCH: ("000300", [100, 101, 99, 103, 102, 106], None, None)}
@@ -306,13 +307,14 @@ def choose(ctx, rows, allowed):
                 payload["max_tokens"] = payload.pop("max_completion_tokens")
             return payload
 
-    client = (
-        DeepSeekClient
-        if os.getenv("OPENAI_MODEL", "").lower().startswith("deepseek")
-        else ChatOpenAI
-    )
+    settings = provider()
+    if not settings.key:
+        raise ValueError("missing credentials")
+    client = DeepSeekClient if settings.deepseek else ChatOpenAI
     model = client(
-        model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        model=settings.model,
+        api_key=settings.key,
+        base_url=settings.url,
         timeout=6,
         max_retries=0,
         max_tokens=100,
@@ -424,8 +426,23 @@ class ResearchModel(BaseChatModel):
                     note = "模型选择"
                 except LimitReached:
                     note = "模型额度已用完，规则接管"
-                except Exception:
-                    note = "模型失败，规则接管"
+                except Exception as exc:
+                    code = getattr(exc, "status_code", None)
+                    why = {
+                        400: "请求参数不兼容",
+                        401: "密钥认证失败",
+                        402: "余额不足",
+                        403: "访问被拒绝",
+                        404: "模型或地址不可用",
+                        429: "请求限流",
+                    }.get(code)
+                    if not why:
+                        why = (
+                            "请求超时"
+                            if "timeout" in type(exc).__name__.lower()
+                            else "连接异常或返回格式无效"
+                        )
+                    note = f"模型失败（{why}），规则接管"
             n, k = options[action]
             note += " · " + action
             if n == BENCH:

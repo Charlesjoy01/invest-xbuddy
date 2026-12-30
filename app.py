@@ -1,4 +1,5 @@
-import json, os, re, time, uuid
+import json, re, time, uuid
+from model_config import provider
 import streamlit as st
 import pandas as pd
 from langgraph.types import Command
@@ -14,7 +15,11 @@ from research import (
     risk,
 )
 
-st.set_page_config(page_title="投资 X Buddy · 研究工作台", layout="wide")
+st.set_page_config(
+    page_title="投资 X Buddy · 研究工作台",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 st.markdown(
     '<style>.block-container{max-width:1200px;padding-top:3rem} [data-testid="stMetric"]{background:#eef7f5;padding:14px;border-radius:12px} h1{letter-spacing:-1px}</style>',
     unsafe_allow_html=True,
@@ -56,7 +61,25 @@ def remember(t):
 
 with st.sidebar:
     st.title("◩　X Buddy")
-    st.caption("个人研究空间　/　A 股")
+    st.caption("个人研究空间　/　A 股 · v2.1")
+    cfg_model = provider()
+    st.subheader("模型授权")
+    if cfg_model.key:
+        st.caption(
+            ("DeepSeek" if cfg_model.deepseek else "OpenAI 兼容接口")
+            + " · "
+            + cfg_model.status
+        )
+    else:
+        st.warning(cfg_model.status)
+    consent = st.checkbox(
+        "允许发送目标及证据摘要至模型（计费）",
+        disabled=not cfg_model.key,
+        key="model_consent",
+    )
+    ai = bool(cfg_model.key and consent)
+    st.caption("每轮最多 1 次模型请求 · 失败不重试" if ai else "规则决策 · 模型费用 ¥0")
+    st.divider()
     if st.button("＋ 新建研究", width="stretch"):
         switch(None)
     st.subheader("研究线程")
@@ -86,15 +109,6 @@ with st.sidebar:
         else st.selectbox("估值接口模拟", ["正常", "缺失", "超时", "过期", "冲突"])
     )
     pause = st.checkbox("首项完成后暂停")
-    ai = bool(os.getenv("OPENAI_API_KEY")) and st.checkbox(
-        "允许发送目标及证据摘要至模型（计费）"
-    )
-    st.caption(
-        "最多 7 次取数 · "
-        + ("每轮最多 1 次模型请求 · 失败不重试" if ai else "规则决策 · 模型费用 ¥0")
-    )
-    if not os.getenv("OPENAI_API_KEY"):
-        st.caption("未配置模型密钥。Deep Agents 使用本地规则选择工具。")
 t = ss.active
 prev = ss.threads.get(t)
 prior = g.get_state(cfg(t)) if t else None
@@ -160,6 +174,9 @@ if st.button("生成研究计划", type="primary"):
         st.error(str(exc))
 if ss.draft:
     draft = ss.draft
+    draft["ai"] = ai
+    if ai and len(draft["jobs"]) == 1:
+        st.info("只有一项任务，无需模型选择，本轮不发起模型请求。")
     with st.container(border=True):
         st.subheader("审批研究计划")
         st.text(draft["goal"])
@@ -272,7 +289,13 @@ if bad:
         ss.draft = {**prev, "parent": t, "scenario": "正常", "ai": ai}
         st.rerun()
 if any(isinstance(m, AIMessage) and m.content.startswith("模型失败") for m in messages):
-    st.warning("模型调用异常，已切换至规则决策。")
+    st.warning(
+        next(
+            m.content
+            for m in messages
+            if isinstance(m, AIMessage) and m.content.startswith("模型失败")
+        )
+    )
 if any(isinstance(m, AIMessage) and m.content.startswith("模型额度") for m in messages):
     st.info("本实例今日请求数已达上限，本轮使用规则执行。")
 elif any(

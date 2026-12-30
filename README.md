@@ -32,3 +32,7 @@ Streamlit Community Cloud 选择 Charlesjoy01/invest-xbuddy、main、app.py 和 
 - engine.py 的模拟数据全部人为构造，含月末归一指数、6 月末 PE TTM、一季度营收同比。腾讯证券为可选外部数据源，使用日线 qfqday 或指数 day 第三列收盘值，按首尾日期、数量、正值与交易日对齐检查。前复权可能随公司行动调整。仅查询历史走势，不混入模拟估值。未接入扶摇或 iFinD，未实现真实交易、开放域问答或任意日期。
 
 为控制公开演示费用，MODEL_DAILY_LIMIT 默认 20。按 UTC 自然日、单实例 SQLite 计数，失败请求也占用名额，设为 0 可关闭付费请求。实例重建会清空计数，不能替代供应商账户消费限制。
+
+## DeepSeek 配置与排查
+
+在 Streamlit Community Cloud 的应用 Settings → Secrets 中，根级填写 `DEEPSEEK_API_KEY = "替换为自己的密钥"` 即可，也兼容原来的 OPENAI_API_KEY、OPENAI_BASE_URL 和 OPENAI_MODEL 三项组合。不要在代码、聊天或截图里披露密钥。v2.1 侧栏顶部始终显示「模型授权」。未检测到配置时复选框禁用。已读取配置仅表示存在密钥，尚未验证服务。勾选后用默认双标的目标生成计划并批准，在执行轨迹查看调用结果。仅有一个候选任务时不调用模型。
